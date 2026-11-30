@@ -38,6 +38,12 @@ export interface ApplicationReviewDetail {
   /** True when a newer form submission exists than the one the last decision covered (documents alone do not count). */
   resubmittedSinceReview: boolean;
   /**
+   * The most recent manager note saved with a review decision (for example the
+   * note sent with a change request), so managers keep seeing it after the
+   * decision is saved. Null when no decision carried a note.
+   */
+  latestManagerNote: ApplicationManagerNote | null;
+  /**
    * A deliberately small projection of the snapshot on the exact current
    * source event. Internal CRM identifiers, tokens, unknown form answers and
    * prior snapshots never leave this module.
@@ -59,6 +65,13 @@ export interface ApplicationReviewIdentitySnapshot {
   details: string | null;
   /** Booths per market day the vendor asked for; 1 when the source did not say. */
   boothsRequested: number;
+}
+
+export interface ApplicationManagerNote {
+  note: string;
+  /** The review state the decision carrying this note moved the application to. */
+  decision: ApplicationReviewState;
+  at: string | null;
 }
 
 export interface ApplicationReviewListItem extends ApplicationReviewDetail {}
@@ -135,6 +148,15 @@ interface ApplicationListRow extends ApplicationRow {
   submitted_at: Date | null;
   reviewed_source_event_id: string | null;
   documents_after_review: number | string | null;
+  note_reason: string | null;
+  note_to_state: string | null;
+  note_created_at: Date | null;
+}
+
+function managerNote(reason: string | null | undefined, toState: string | null | undefined, createdAt: Date | null | undefined): ApplicationManagerNote | null {
+  const note = typeof reason === "string" ? reason.trim() : "";
+  if (!note || !toState) return null;
+  return { note, decision: applicationState(toState), at: iso(createdAt) };
 }
 
 function iso(value: Date | null | undefined): string | null {
@@ -321,6 +343,12 @@ export async function getApplicationReviewDetail(
     WHERE application_id = ${application.id} AND market_id = ${application.market_id}
     ORDER BY created_at DESC, id DESC
     LIMIT 1`;
+  const [lastNote] = await sql<{ reason: string; to_state: string; created_at: Date }[]>`
+    SELECT reason, to_state, created_at FROM fame_application_review_events
+    WHERE application_id = ${application.id} AND market_id = ${application.market_id}
+      AND btrim(coalesce(reason, '')) <> ''
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1`;
   const [documentAfterReview] = lastReview ? await sql<{ n: number }[]>`
     SELECT count(*)::int AS n FROM fame_application_documents
     WHERE application_id = ${application.id} AND market_id = ${application.market_id}
@@ -335,6 +363,7 @@ export async function getApplicationReviewDetail(
     submittedAt: iso(latest?.created_at),
     updatedSinceReview: updatedSinceReview(sourceEventId, lastReview?.source_event_id ?? null) || (documentAfterReview?.n ?? 0) > 0,
     resubmittedSinceReview: updatedSinceReview(sourceEventId, lastReview?.source_event_id ?? null),
+    latestManagerNote: managerNote(lastNote?.reason, lastNote?.to_state, lastNote?.created_at),
     identitySnapshot: sourceEventId ? reviewIdentitySnapshot(latest?.snapshot) : null,
   };
 }
@@ -354,7 +383,8 @@ export async function listApplicationReviewDetails(
     SELECT a.id, a.market_id, a.location_id, a.contact_id, a.season_id,
            a.opportunity_id, a.review_state, a.review_revision,
            source.event_id, source.snapshot, source.created_at AS submitted_at,
-           review.source_event_id AS reviewed_source_event_id, uploaded.n AS documents_after_review
+           review.source_event_id AS reviewed_source_event_id, uploaded.n AS documents_after_review,
+           note.reason AS note_reason, note.to_state AS note_to_state, note.created_at AS note_created_at
     FROM fame_applications AS a
     LEFT JOIN LATERAL (
       SELECT event_id, snapshot, created_at
@@ -377,6 +407,13 @@ export async function listApplicationReviewDetails(
       FROM fame_application_documents d
       WHERE d.application_id = a.id AND d.market_id = a.market_id AND review.created_at IS NOT NULL AND d.submitted_at > review.created_at
     ) AS uploaded ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT reason, to_state, created_at
+      FROM fame_application_review_events
+      WHERE application_id = a.id AND market_id = a.market_id AND btrim(coalesce(reason, '')) <> ''
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
+    ) AS note ON TRUE
     WHERE a.market_id = ${marketId}
     ORDER BY source.created_at DESC NULLS LAST, a.created_at DESC, a.id DESC
     LIMIT ${boundedLimit}`;
@@ -391,6 +428,7 @@ export async function listApplicationReviewDetails(
       submittedAt: iso(row.submitted_at),
       updatedSinceReview: updatedSinceReview(sourceEventId, row.reviewed_source_event_id) || Number(row.documents_after_review ?? 0) > 0,
       resubmittedSinceReview: updatedSinceReview(sourceEventId, row.reviewed_source_event_id),
+      latestManagerNote: managerNote(row.note_reason, row.note_to_state, row.note_created_at),
       identitySnapshot: sourceEventId ? reviewIdentitySnapshot(row.snapshot) : null,
     };
   });
