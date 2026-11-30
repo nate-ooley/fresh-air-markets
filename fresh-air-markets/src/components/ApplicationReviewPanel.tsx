@@ -23,12 +23,19 @@ interface ApplicationReviewIdentitySnapshot {
   boothsRequested?: number;
 }
 
+interface ManagerNote {
+  note: string;
+  decision: ReviewState;
+  at: string | null;
+}
+
 interface ApplicationReviewDetail {
   id: string;
   sourceEventId: string | null;
   submittedAt?: string | null;
   updatedSinceReview?: boolean;
   resubmittedSinceReview?: boolean;
+  latestManagerNote?: ManagerNote | null;
   reviewState: ReviewState;
   reviewRevision: number;
   hasOpportunity: boolean;
@@ -114,6 +121,21 @@ function isApplicationReviewDetail(value: unknown, applicationId: string): value
     && typeof detail.hasOpportunity === "boolean"
     && (detail.identitySnapshot === null || isIdentitySnapshot(detail.identitySnapshot));
 }
+
+function managerNoteFrom(value: unknown): ManagerNote | null {
+  const record = asRecord(value);
+  if (!record || typeof record.note !== "string" || !record.note.trim() || !isReviewState(record.decision)) return null;
+  return { note: record.note, decision: record.decision, at: typeof record.at === "string" ? record.at : null };
+}
+
+const NOTE_DECISION_LABEL: Record<ReviewState, string> = {
+  unreviewed: "Manager note",
+  needs_review: "Manager note",
+  changes_requested: "Your note with the change request",
+  approved: "Your note with the approval",
+  declined: "Your note with the decline",
+  withdrawn: "Manager note",
+};
 
 function isSavedReview(value: unknown, applicationId: string): value is SavedReview {
   const saved = asRecord(value);
@@ -215,7 +237,7 @@ export default function ApplicationReviewPanel({ applicationId, deadlineEnforced
         return;
       }
       attempts.current.clear();
-      setApplication(data.application);
+      setApplication({ ...data.application, latestManagerNote: managerNoteFrom(data.application.latestManagerNote) });
       setAction("approve");
       setReason("");
     } catch {
@@ -300,7 +322,16 @@ export default function ApplicationReviewPanel({ applicationId, deadlineEnforced
       const saved = payload;
       // The decision now covers the current submission.
       setApplication(current => current
-        ? { ...current, reviewState: saved.application.reviewState, resubmittedSinceReview: false, updatedSinceReview: false }
+        ? {
+          ...current,
+          reviewState: saved.application.reviewState,
+          resubmittedSinceReview: false,
+          updatedSinceReview: false,
+          // Keep the saved note on the page so it does not vanish with the form.
+          latestManagerNote: normalizedReason
+            ? { note: normalizedReason, decision: saved.application.reviewState, at: new Date().toISOString() }
+            : current.latestManagerNote ?? null,
+        }
         : current);
       setNotice({
         duplicate: saved.duplicate,
@@ -507,6 +538,16 @@ export default function ApplicationReviewPanel({ applicationId, deadlineEnforced
                 <p role="status" className="mt-5 rounded-2xl bg-amber/15 p-4 text-sm text-clay">
                   Changes were requested and the vendor was emailed your note. Waiting for their updated application. If they answered by phone, text or email and you're satisfied, you can still approve or decline below. Another change request becomes possible once they re-submit or upload a document.
                 </p>
+              )}
+
+              {application.latestManagerNote && (
+                <section aria-label="Latest manager note" className="mt-5 rounded-2xl border border-pine/15 bg-white p-4 text-sm">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-ink/45">
+                    {NOTE_DECISION_LABEL[application.latestManagerNote.decision]}
+                    {application.latestManagerNote.at && submittedLabel(application.latestManagerNote.at) ? ` · ${submittedLabel(application.latestManagerNote.at)}` : ""}
+                  </p>
+                  <p className="mt-2 whitespace-pre-wrap text-pine-deep">{application.latestManagerNote.note}</p>
+                </section>
               )}
 
               {notice && (

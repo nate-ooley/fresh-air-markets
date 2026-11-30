@@ -262,6 +262,7 @@ test('manager detail and list use only the latest same-market, same-location sou
     submittedAt: undefined,
     updatedSinceReview: false,
     resubmittedSinceReview: false,
+    latestManagerNote: null,
     identitySnapshot: {
       vendorName: 'Current vendor', businessName: 'Current business', email: 'current@example.com', phone: '',
       applicantType: 'Vendor', dates: ['2027-05-29'], fullSeason: false, requiresFinalDateConfirmation: false, boothsRequested: 1,
@@ -451,6 +452,25 @@ test('detail and list report when a vendor re-submitted after a correction, and 
   const approved = await recordApplicationReview(decision({ ...application, eventId: newer }), first);
   assert.equal(approved.kind, 'applied');
   assert.equal((await getApplicationReviewDetail(applicationId, marketId, first)).updatedSinceReview, false);
+});
+
+test('the manager note from a change request stays on the application after the decision is saved', async () => {
+  const application = await seedApplication({ contactId: 'contact-note-stays', opportunityId: 'opportunity-note-stays' });
+  const { applicationId, marketId } = application;
+  assert.equal((await getApplicationReviewDetail(applicationId, marketId, first)).latestManagerNote, null);
+  assert.equal((await recordApplicationReview(decision(application, { action: 'request_changes', reason: '  Please send your insurance certificate.  ' }), first)).kind, 'applied');
+  const waiting = await getApplicationReviewDetail(applicationId, marketId, first);
+  assert.equal(waiting.latestManagerNote.note, 'Please send your insurance certificate.');
+  assert.equal(waiting.latestManagerNote.decision, 'changes_requested');
+  assert.ok(waiting.latestManagerNote.at);
+  assert.deepEqual((await listApplicationReviewDetails(marketId, 50, first)).find(a => a.id === applicationId).latestManagerNote, waiting.latestManagerNote);
+  // An approval without a note keeps showing the change-request note instead of blanking it.
+  assert.equal((await recordApplicationReview(decision(application, { action: 'approve' }), first)).kind, 'applied');
+  const approved = await getApplicationReviewDetail(applicationId, marketId, first);
+  assert.equal(approved.reviewState, 'approved');
+  assert.deepEqual(approved.latestManagerNote, waiting.latestManagerNote);
+  // The note is scoped to its own market.
+  assert.equal(await getApplicationReviewDetail(applicationId, 'qa-review-other-market', first), null);
 });
 
 test('a document uploaded after a change request counts as the vendor\'s answer: flagged as updated and reviewable', async () => {

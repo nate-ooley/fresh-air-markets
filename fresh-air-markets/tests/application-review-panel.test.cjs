@@ -145,3 +145,21 @@ test('silent approval uses dedicated POST, requires a reason and reports no CRM 
     assert.doesNotMatch(panel.text(), /vendor has been emailed/);
   });
 });
+
+test('the manager note stays visible after requesting changes and after a reload', async () => {
+  await scenario(saved('delivered'), async panel => {
+    assert.doesNotMatch(panel.text(), /Your note with the change request/);
+    panel.chooseCorrection(); panel.note('Please send your insurance certificate.'); await panel.submit();
+    assert.match(panel.text(), /Your note with the change request/);
+    assert.match(panel.text(), /Please send your insurance certificate\./);
+  });
+  const reloaded = { ...application, reviewState: 'changes_requested', updatedSinceReview: false,
+    latestManagerNote: { note: 'Please send your insurance certificate.', decision: 'changes_requested', at: '2026-11-17T21:00:00.000Z' } };
+  await scenario(saved('delivered'), async panel => {
+    assert.match(panel.text(), /Your note with the change request/);
+    assert.match(panel.text(), /Please send your insurance certificate\./);
+  }, reloaded);
+  await scenario(saved('delivered'), async panel => {
+    assert.doesNotMatch(panel.text(), /Your note with/);
+  }, { ...application, latestManagerNote: { note: 7, decision: 'changes_requested' } });
+});
