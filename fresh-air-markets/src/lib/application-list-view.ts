@@ -1,6 +1,5 @@
 /**
- * Search, status filter and sort for the staff Applications list. Runs in the
- * browser on the list the page already loaded.
+ * Search, status filter and sort for the staff Applications list. Runs on the server before pagination.
  */
 
 export type ApplicationSort = "newest" | "oldest" | "name" | "status";
@@ -15,11 +14,15 @@ export const SORT_LABEL: Record<ApplicationSort, string> = {
 /** Order for "Status": what needs staff attention comes first. */
 const STATUS_ORDER = ["unreviewed", "needs_review", "changes_requested", "approved", "declined", "withdrawn"];
 
+export interface ApplicationLookupIdentity {
+  businessName: string; vendorName: string; email: string; phone?: string; category: string;
+}
+
 export interface ListViewItem {
   id: string;
   reviewState: string;
   submittedAt?: string | null;
-  identitySnapshot: { businessName: string; vendorName: string; email: string; phone?: string; category: string } | null;
+  identitySnapshot: ApplicationLookupIdentity | null;
 }
 
 const fold = (text: string) => text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -55,5 +58,18 @@ export function viewApplications<T extends ListViewItem>(items: readonly T[], op
   };
   return items
     .filter(item => (options.status === "all" || item.reviewState === options.status) && matchesSearch(item, options.query))
-    .sort(compare[options.sort]);
+    .sort((a, b) => compare[options.sort](a, b) || a.id.localeCompare(b.id));
+}
+
+
+export function applicationPage<T extends ListViewItem>(items: readonly T[], options: {
+  query: string; status: string; sort: ApplicationSort; page: number; pageSize: number;
+}) {
+  const counts: Record<string, number> = Object.fromEntries(STATUS_ORDER.map(state => [state, 0]));
+  for (const item of items) counts[item.reviewState] = (counts[item.reviewState] ?? 0) + 1;
+  const matching = viewApplications(items, options);
+  const page = Math.max(1, Math.min(options.page, Math.ceil(matching.length / options.pageSize)));
+  const start = (page - 1) * options.pageSize;
+  return { results: matching.slice(start, start + options.pageSize), counts,
+    marketTotal: items.length, total: matching.length, page, pageSize: options.pageSize };
 }
