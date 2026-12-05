@@ -10,6 +10,7 @@ import {
   validSourceEventId,
 } from "./application-review";
 import { FRESH_AIR_SEASON_DATES } from "./fresh-air-season";
+import { applicationPage, type ApplicationLookupIdentity, type ApplicationSort } from "./application-list-view";
 
 type Sql = ReturnType<typeof postgres>;
 let client: Sql | undefined;
@@ -74,7 +75,9 @@ export interface ApplicationManagerNote {
   at: string | null;
 }
 
-export interface ApplicationReviewListItem extends ApplicationReviewDetail {}
+export interface ApplicationReviewListItem extends ApplicationReviewDetail {
+  lookupName?: { businessName: string; vendorName: string };
+}
 
 export type ApplicationReviewResult =
   | { kind: "applied"; applicationId: string; reviewState: ApplicationReviewState; reviewEventId: string; outboxId: string | null }
@@ -377,6 +380,7 @@ export async function listApplicationReviewDetails(
   marketId: string,
   limit = 50,
   sql: Sql = configuredClient(),
+  applicationIds?: string[],
 ): Promise<ApplicationReviewListItem[]> {
   const boundedLimit = Number.isSafeInteger(limit) ? Math.min(Math.max(limit, 1), 100) : 50;
   const rows = await sql<ApplicationListRow[]>`
@@ -415,6 +419,7 @@ export async function listApplicationReviewDetails(
       LIMIT 1
     ) AS note ON TRUE
     WHERE a.market_id = ${marketId}
+      ${applicationIds ? sql`AND a.id = ANY(${applicationIds}::text[])` : sql``}
     ORDER BY source.created_at DESC NULLS LAST, a.created_at DESC, a.id DESC
     LIMIT ${boundedLimit}`;
   return rows.map(row => {
@@ -432,6 +437,71 @@ export async function listApplicationReviewDetails(
       identitySnapshot: sourceEventId ? reviewIdentitySnapshot(row.snapshot) : null,
     };
   });
+}
+
+/** Search the whitelisted names/fields even when other details prevent review. */
+export function applicationLookupIdentity(value: unknown): ApplicationLookupIdentity | null {
+  const source = objectValue(value);
+  if (!source) return null;
+  const type = sourceApplicantType(source);
+  const businessName = firstSafeText(source,
+    type === "Non-Profit Organization"
+      ? ["orgName", "nonProfitOrgName", "businessName", "vendorBusinessName"]
+      : ["businessName", "vendorBusinessName", "orgName", "nonProfitOrgName"],
+    MAX_SNAPSHOT_FIELD_LENGTH) ?? "";
+  const vendorName = sourceName(source) ?? "";
+  const email = firstSafeText(source, ["email"], 254) ?? "";
+  const phone = firstSafeText(source, ["phone", "phoneNumber", "contactPhone"], 40) ?? "";
+  const category = type === "Non-Profit Organization" ? type : sourceVendorCategory(source) ?? "";
+  if (!businessName && !vendorName && !email && !phone && !category) return null;
+  return { businessName, vendorName, email, phone, category };
+}
+
+/**
+ * Fetch only the latest, market-scoped search projection. Apply matching and
+ * ordering before selecting a page and load the review details for that page
+ * only. Search does not change eligibility for application review.
+ */
+export async function searchApplicationReviews(marketId: string, options: {
+  query: string; status: string; sort: ApplicationSort; page: number; pageSize: number;
+}, sql: Sql = configuredClient()) {
+  const index = await sql<{ id: string; review_state: string; submitted_at: Date | null; identity: unknown }[]>`
+    SELECT a.id, a.review_state, source.created_at AS submitted_at, source.identity
+    FROM fame_applications a
+    LEFT JOIN LATERAL (
+      SELECT created_at, jsonb_build_object(
+        'firstName', snapshot #> '{snapshot,firstName}', 'first_name', snapshot #> '{snapshot,first_name}',
+        'lastName', snapshot #> '{snapshot,lastName}', 'last_name', snapshot #> '{snapshot,last_name}',
+        'vendorName', snapshot #> '{snapshot,vendorName}', 'name', snapshot #> '{snapshot,name}',
+        'businessName', snapshot #> '{snapshot,businessName}', 'vendorBusinessName', snapshot #> '{snapshot,vendorBusinessName}',
+        'orgName', snapshot #> '{snapshot,orgName}', 'nonProfitOrgName', snapshot #> '{snapshot,nonProfitOrgName}',
+        'registrationType', snapshot #> '{snapshot,registrationType}', 'applicantType', snapshot #> '{snapshot,applicantType}',
+        'email', snapshot #> '{snapshot,email}', 'phone', snapshot #> '{snapshot,phone}',
+        'phoneNumber', snapshot #> '{snapshot,phoneNumber}', 'contactPhone', snapshot #> '{snapshot,contactPhone}',
+        'vendorCategory', snapshot #> '{snapshot,vendorCategory}', 'category', snapshot #> '{snapshot,category}',
+        'otherCategory', snapshot #> '{snapshot,otherCategory}') AS identity
+      FROM fame_application_events
+      WHERE application_id = a.id AND market_id = a.market_id AND location_id = a.location_id
+      ORDER BY created_at DESC, event_id DESC
+      LIMIT 1
+    ) AS source ON TRUE
+    WHERE a.market_id = ${marketId}`;
+  const { results, ...pagination } = applicationPage(index.map(row => ({
+    id: row.id, reviewState: applicationState(row.review_state),
+    submittedAt: iso(row.submitted_at), identitySnapshot: applicationLookupIdentity(row.identity),
+  })), options);
+  const details = results.length
+    ? await listApplicationReviewDetails(marketId, options.pageSize, sql, results.map(row => row.id))
+    : [];
+  const byId = new Map(details.map(detail => [detail.id, detail]));
+  const applications = results.flatMap(row => {
+    const detail = byId.get(row.id);
+    if (!detail) return [];
+    const { businessName = "", vendorName = "" } = row.identitySnapshot ?? {};
+    return [{ ...detail, ...(!detail.identitySnapshot && (businessName || vendorName)
+      ? { lookupName: { businessName, vendorName } } : {}) }];
+  });
+  return { ...pagination, applications };
 }
 
 /**
@@ -841,3 +911,4 @@ export async function dispatchApplicationReviewOutboxById(
   const jobs = await claimApplicationReviewOutboxById(id, options.leaseSeconds ?? 60, options.sql);
   return dispatchClaimedApplicationReviewOutbox(jobs, deliver, options.sql);
 }
+

@@ -11,6 +11,7 @@ const {
   getApplicationReviewDetail,
   getApplicationReviewOutboxStatus,
   listApplicationReviewDetails,
+  searchApplicationReviews,
   markApplicationReviewOutboxDelivered,
   recordApplicationReview,
   retryApplicationReviewOutbox,
@@ -600,4 +601,52 @@ test('silent approval blocks outstanding jobs scoped to exact market and applica
   await first`UPDATE fame_application_outbox SET status = 'delivered' WHERE id = ${correction.outboxId}`;
   assert.equal((await recordApplicationReview(input, second)).kind, 'applied');
   assert.equal((await first`SELECT * FROM fame_application_review_events WHERE application_id = ${application.applicationId}`).length, 2);
+});
+
+
+test('staff lookup searches past the first page, preserves tenant and state, and uses newest identity', async () => {
+  const lookup = (query, options = {}) => searchApplicationReviews(market, {
+    query, status: 'all', sort: 'newest', page: 1, pageSize: 50, ...options,
+  }, first);
+  const snapshot = (vendorName, businessName, extra = {}) => ({
+    vendorName, businessName, email: 'fixture@example.com', applicantType: 'Vendor',
+    selectedDates: ['2027-05-29'], vendorCategory: 'Produce', ...extra,
+  });
+  const older = await seedApplication({sourceSnapshot: snapshot('Marta Díaz', 'Café Citrus')});
+  await first`UPDATE fame_application_events SET created_at = '2026-09-01' WHERE application_id = ${older.applicationId}`;
+  await first`UPDATE fame_applications SET review_state = 'approved' WHERE id = ${older.applicationId}`;
+  for (let index = 0; index < 52; index++) {
+    await seedApplication({sourceSnapshot: snapshot('Recent Vendor', 'Market Stand ' + index)});
+  }
+  const recent = await seedApplication({sourceSnapshot: snapshot('Ryan Mills', 'Green Olive Goods')});
+  const incomplete = await seedApplication({sourceSnapshot: snapshot('Bea Kim', 'North Grove', {email: ''})});
+  await seedApplication({marketId: otherMarket, sourceSnapshot: snapshot('Marta Díaz', 'Café Citrus')});
+  const firstPage = await lookup('');
+  assert.equal(firstPage.marketTotal, 55);
+  assert.equal(firstPage.applications.length, 50);
+  assert.ok(firstPage.applications.every(x => x.id !== older.applicationId));
+  const secondPage = await lookup('', {page: 2});
+  assert.equal(secondPage.applications.length, 5);
+  assert.ok(secondPage.applications.some(x => x.id === older.applicationId));
+  assert.ok(secondPage.applications.every(x => firstPage.applications.every(y => y.id !== x.id)));
+  for (const query of ['Café Citrus', 'cafe citr', 'Marta Díaz', 'marta dia', 'citr dia']) {
+    const result = await lookup(query);
+    assert.deepEqual(result.applications.map(x => x.id), [older.applicationId]);
+    assert.equal(result.counts.approved, 1);
+  }
+  assert.deepEqual((await lookup('green oli')).applications.map(x => x.id), [recent.applicationId]);
+  assert.deepEqual((await lookup('ryan mil')).applications.map(x => x.id), [recent.applicationId]);
+  assert.deepEqual((await lookup('citrus', {status: 'unreviewed'})).applications, []);
+  assert.deepEqual((await lookup('not in this market')).applications, []);
+  const [found] = (await lookup('bea grove')).applications;
+  assert.equal(found.id, incomplete.applicationId);
+  assert.equal(found.identitySnapshot, null);
+  assert.deepEqual(found.lookupName, {businessName:'North Grove', vendorName:'Bea Kim'});
+
+  await first`
+    INSERT INTO fame_application_events (location_id, event_id, market_id, application_id, payload_hash, snapshot)
+    VALUES (${location}, ${'application:qa:updated-' + older.applicationId}, ${market}, ${older.applicationId}, 'updated',
+      ${first.json({snapshot: snapshot('Marta Diaz', 'Citrus Renamed')})})`;
+  assert.equal((await lookup('cafe')).total, 0);
+  assert.equal((await lookup('renamed')).applications[0].id, older.applicationId);
 });

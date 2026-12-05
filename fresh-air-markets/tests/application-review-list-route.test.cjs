@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
+const { NextRequest } = require('next/server');
+const request = (query = '') => new NextRequest('https://example.test/api/admin/applications' + query);
+const page = (applications) => ({ applications, page: 1, pageSize: 50, total: applications.length, marketTotal: applications.length, counts: {} });
 
 const fixture = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -34,7 +37,8 @@ function loadRoute({ authenticated = true, list } = {}) {
   mod.paths = module.paths;
   mod.require = (id) => {
     if (id === '@/lib/auth') return { getSessionAccountId: async () => authenticated ? 'qa-market' : null };
-    if (id === '@/lib/application-review-pg') return { listApplicationReviewDetails: list || (async () => [fixture]) };
+    if (id === '@/lib/application-review-pg') return { searchApplicationReviews: list || (async () => page([fixture])) };
+    if (id === '@/lib/application-list-view') return require('../.test-build/application-list-view.js');
     return require(id);
   };
   mod._compile(compiled, filename);
@@ -44,26 +48,35 @@ function loadRoute({ authenticated = true, list } = {}) {
 test('application review list requires a session before reading any market data', async () => {
   let calls = 0;
   const route = loadRoute({ authenticated: false, list: async () => { calls++; throw new Error('must not run'); } });
-  const response = await route.GET();
+  const response = await route.GET(request());
   assert.equal(response.status, 401);
   assert.equal(calls, 0);
 });
 
 test('application review list binds its read to the signed-in market and a bounded limit', async () => {
   let input;
-  const route = loadRoute({ list: async (...args) => { input = args; return [fixture]; } });
-  const response = await route.GET();
+  const route = loadRoute({ list: async (...args) => { input = args; return page([fixture]); } });
+  const response = await route.GET(request('?marketId=untrusted&q=QA+Ven&status=needs_review&sort=name&page=2'));
   assert.equal(response.status, 200);
-  assert.deepEqual(input, ['qa-market', 50]);
-  assert.deepEqual(await response.json(), { applications: [fixture] });
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  assert.deepEqual(input, ['qa-market', {query: 'QA Ven', status: 'needs_review', sort: 'name', page: 2, pageSize: 50}]);
+  assert.deepEqual(await response.json(), page([fixture]));
 });
 
 test('application review list returns an empty scoped result and hides storage failures', async () => {
-  const empty = await loadRoute({ list: async () => [] }).GET();
+  const empty = await loadRoute({ list: async () => page([]) }).GET(request());
   assert.equal(empty.status, 200);
-  assert.deepEqual(await empty.json(), { applications: [] });
+  assert.deepEqual(await empty.json(), page([]));
 
-  const failed = await loadRoute({ list: async () => { throw new Error('private database detail'); } }).GET();
+  const failed = await loadRoute({ list: async () => { throw new Error('private database detail'); } }).GET(request());
   assert.equal(failed.status, 503);
   assert.deepEqual(await failed.json(), { error: 'Application reviews are unavailable.' });
+});
+
+test('invalid filter values do not read any application data', async () => {
+  let calls = 0;
+  const route = loadRoute({list: async () => { calls++; return page([]); }});
+  assert.equal((await route.GET(request('?status=bad'))).status, 400);
+  assert.equal((await route.GET(request('?sort=constructor'))).status, 400);
+  assert.equal(calls, 0);
 });

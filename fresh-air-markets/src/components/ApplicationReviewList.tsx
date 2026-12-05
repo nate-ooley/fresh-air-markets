@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { SORT_LABEL, viewApplications, type ApplicationSort } from "@/lib/application-list-view";
+import { SORT_LABEL, type ApplicationSort } from "@/lib/application-list-view";
 
 type ReviewState = "unreviewed" | "needs_review" | "changes_requested" | "approved" | "declined" | "withdrawn";
 
@@ -30,6 +30,16 @@ interface ApplicationReviewListItem {
   reviewRevision: number;
   hasOpportunity: boolean;
   identitySnapshot: ApplicationReviewIdentitySnapshot | null;
+  lookupName?: { businessName: string; vendorName: string };
+}
+
+interface ApplicationResults {
+  applications: ApplicationReviewListItem[];
+  counts: Record<string, number>;
+  total: number;
+  marketTotal: number;
+  page: number;
+  pageSize: number;
 }
 
 const STATE_LABEL: Record<ReviewState, string> = {
@@ -69,7 +79,9 @@ function isItem(value: unknown): value is ApplicationReviewListItem {
   return typeof item?.id === "string" && (typeof item.sourceEventId === "string" || item.sourceEventId === null)
     && isState(item.reviewState) && Number.isSafeInteger(item.reviewRevision)
     && typeof item.hasOpportunity === "boolean"
-    && (item.identitySnapshot === null || isSnapshot(item.identitySnapshot));
+    && (item.identitySnapshot === null || isSnapshot(item.identitySnapshot))
+    && (item.lookupName === undefined || (typeof asRecord(item.lookupName)?.businessName === "string"
+      && typeof asRecord(item.lookupName)?.vendorName === "string"));
 }
 
 function messageFrom(value: unknown, fallback: string): string {
@@ -96,43 +108,56 @@ async function readJson(response: Response): Promise<unknown> {
 
 export default function ApplicationReviewList() {
   const router = useRouter();
-  const [applications, setApplications] = useState<ApplicationReviewListItem[] | null>(null);
+  const [results, setResults] = useState<ApplicationResults | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [sort, setSort] = useState<ApplicationSort>("newest");
-  const shown = useMemo(() => viewApplications(applications ?? [], { query, status, sort }), [applications, query, status, sort]);
-  const countFor = (state: string) => (applications ?? []).filter(application => application.reviewState === state).length;
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const shown = results?.applications ?? [];
+  const pageCount = results ? Math.max(1, Math.ceil(results.total / results.pageSize)) : 1;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
+  const load = useCallback(async (signal: AbortSignal) => {
     try {
-      const response = await fetch("/api/admin/applications", { headers: { Accept: "application/json" }, cache: "no-store" });
+      const params = new URLSearchParams({ q: query, status, sort, page: String(page) });
+      const response = await fetch(`/api/admin/applications?${params}`, {
+        headers: { Accept: "application/json" }, cache: "no-store", signal,
+      });
       const payload = await readJson(response);
+      if (signal.aborted) return;
       if (response.status === 401) {
         router.replace("/login");
         return;
       }
       const body = asRecord(payload);
-      if (!response.ok || !Array.isArray(body?.applications) || !body.applications.every(isItem)) {
-        setApplications(null);
+      if (!response.ok || !Array.isArray(body?.applications) || !body.applications.every(isItem)
+        || !asRecord(body.counts) || !Number.isSafeInteger(body.total) || !Number.isSafeInteger(body.marketTotal)
+        || !Number.isSafeInteger(body.page) || !Number.isSafeInteger(body.pageSize)) {
+        setResults(null);
         setError(messageFrom(payload, "Application reviews could not be loaded."));
         return;
       }
-      setApplications(body.applications);
+      setResults(body as unknown as ApplicationResults);
     } catch {
-      setApplications(null);
+      if (signal.aborted) return;
+      setResults(null);
       setError("Application reviews could not be loaded. Check your connection, then reload manually.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [router]);
+  }, [router, page, query, sort, status]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    const timer = setTimeout(() => void load(controller.signal), 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [load, retry]);
+
+  const clearSearch = () => { setQuery(""); setStatus("all"); setPage(1); };
 
   const signOut = async () => {
     try {
@@ -171,39 +196,39 @@ export default function ApplicationReviewList() {
           {!loading && error && (
             <div role="alert" className="mt-6 rounded-2xl bg-clay/10 p-5 text-sm text-clay">
               <p>{error}</p>
-              <button type="button" onClick={() => void load()} className="mt-3 rounded-full bg-clay px-4 py-2 font-semibold text-white hover:bg-pine">Reload applications</button>
+              <button type="button" onClick={() => setRetry(value => value + 1)} className="mt-3 rounded-full bg-clay px-4 py-2 font-semibold text-white hover:bg-pine">Reload applications</button>
             </div>
           )}
 
-          {!loading && applications?.length === 0 && (
+          {!loading && results?.marketTotal === 0 && (
             <p className="mt-6 rounded-2xl bg-parchment/60 p-5 text-sm text-ink/65">No applications have been captured for this market yet.</p>
           )}
 
-          {!loading && applications && applications.length > 0 && (
+          {(results?.marketTotal ?? 0) > 0 && (
             <div className="mt-6 grid gap-3 rounded-2xl border border-pine/10 bg-parchment/30 p-4 sm:grid-cols-[1fr_auto_auto] sm:items-end">
               <label className="text-xs font-semibold uppercase tracking-wide text-ink/55">Search
-                <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Business, contact, email, phone or category"
+                <input type="search" value={query} maxLength={160} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="Business, contact, email, phone or category"
                   className="mt-1 block w-full rounded-full border border-pine/20 bg-white px-4 py-2 text-sm normal-case tracking-normal text-ink outline-none focus:border-amber focus:ring-2 focus:ring-amber/25" />
               </label>
               <label className="text-xs font-semibold uppercase tracking-wide text-ink/55">Status
-                <select value={status} onChange={event => setStatus(event.target.value)} className="mt-1 block w-full rounded-full border border-pine/20 bg-white px-4 py-2 text-sm normal-case tracking-normal text-ink">
-                  <option value="all">All ({applications.length})</option>
-                  {(Object.keys(STATE_LABEL) as ReviewState[]).map(state => <option key={state} value={state}>{STATE_LABEL[state]} ({countFor(state)})</option>)}
+                <select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }} className="mt-1 block w-full rounded-full border border-pine/20 bg-white px-4 py-2 text-sm normal-case tracking-normal text-ink">
+                  <option value="all">All ({results?.marketTotal ?? 0})</option>
+                  {(Object.keys(STATE_LABEL) as ReviewState[]).map(state => <option key={state} value={state}>{STATE_LABEL[state]} ({results?.counts[state] ?? 0})</option>)}
                 </select>
               </label>
               <label className="text-xs font-semibold uppercase tracking-wide text-ink/55">Sort
-                <select value={sort} onChange={event => setSort(event.target.value as ApplicationSort)} className="mt-1 block w-full rounded-full border border-pine/20 bg-white px-4 py-2 text-sm normal-case tracking-normal text-ink">
+                <select value={sort} onChange={event => { setSort(event.target.value as ApplicationSort); setPage(1); }} className="mt-1 block w-full rounded-full border border-pine/20 bg-white px-4 py-2 text-sm normal-case tracking-normal text-ink">
                   {(Object.keys(SORT_LABEL) as ApplicationSort[]).map(option => <option key={option} value={option}>{SORT_LABEL[option]}</option>)}
                 </select>
               </label>
-              <p role="status" className="text-xs text-ink/55 sm:col-span-3">Showing {shown.length} of {applications.length}</p>
+              <p role="status" className="text-xs text-ink/55 sm:col-span-3">{loading ? "Searching…" : `Showing ${shown.length} of ${results?.total ?? 0} matching applications`}</p>
             </div>
           )}
 
-          {!loading && applications && applications.length > 0 && shown.length === 0 && (
+          {!loading && (results?.marketTotal ?? 0) > 0 && shown.length === 0 && (
             <div className="mt-4 rounded-2xl bg-parchment/60 p-5 text-sm text-ink/65">
               No applications match.{" "}
-              <button type="button" onClick={() => { setQuery(""); setStatus("all"); }} className="font-semibold text-pine underline underline-offset-4">Clear search</button>
+              <button type="button" onClick={clearSearch} className="font-semibold text-pine underline underline-offset-4">Clear search</button>
             </div>
           )}
 
@@ -216,8 +241,9 @@ export default function ApplicationReviewList() {
                   <li key={application.id} className="rounded-2xl border border-pine/10 bg-parchment/30 p-5">
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div>
-                        <h2 className="font-display text-xl text-pine-deep">{snapshot?.businessName ?? "Incomplete applicant details"}</h2>
+                        <h2 className="font-display text-xl text-pine-deep">{(snapshot?.businessName || application.lookupName?.businessName) || "Incomplete applicant details"}</h2>
                         {snapshot && <p className="mt-1 text-sm text-ink/65">{snapshot.vendorName} · {snapshot.email}{snapshot.phone ? <> · <a href={`tel:${snapshot.phone.replace(/[^\d+]/g, "")}`} className="underline-offset-4 hover:underline">{snapshot.phone}</a></> : ""}</p>}
+                        {!snapshot && application.lookupName?.vendorName && <p className="mt-1 text-sm text-ink/65">{application.lookupName.vendorName}</p>}
                       </div>
                       <span className="flex flex-wrap items-center gap-2">
                         {((application.reviewState === "changes_requested" && application.updatedSinceReview)
@@ -252,8 +278,18 @@ export default function ApplicationReviewList() {
               })}
             </ul>
           )}
+          {!loading && results && pageCount > 1 && (
+            <nav aria-label="Application pages" className="mt-6 flex items-center justify-between gap-3 text-sm text-pine">
+              <button type="button" disabled={results.page <= 1} onClick={() => setPage(results.page - 1)}
+                className="rounded-full border border-pine/20 px-4 py-2 disabled:opacity-40">Previous</button>
+              <span>Page {results.page} of {pageCount}</span>
+              <button type="button" disabled={results.page >= pageCount} onClick={() => setPage(results.page + 1)}
+                className="rounded-full border border-pine/20 px-4 py-2 disabled:opacity-40">Next</button>
+            </nav>
+          )}
         </section>
       </div>
     </main>
   );
 }
+
