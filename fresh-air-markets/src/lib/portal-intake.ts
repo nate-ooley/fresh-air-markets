@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { FRESH_AIR_SEASON_DATES } from "./fresh-air-season";
+import { VENDOR_AGREEMENT_VERSION } from "./vendor-agreement-version";
 import { persistApplicationHandoff } from "./application-handoff-pg";
 
 /**
@@ -19,7 +20,7 @@ function configuredClient(): Sql {
   return client;
 }
 
-export const VENDOR_AGREEMENT_VERSION = "portal-vendor-agreement-2026-2027-v1";
+export { VENDOR_AGREEMENT_VERSION };
 export const FULL_SEASON_LABEL = "Full Season (Oct 3 - May 29)";
 /** Vendors may request several adjacent 10x10 booths per market day; staff confirm the final count. */
 export const MAX_BOOTHS_PER_APPLICATION = 4;
@@ -97,6 +98,7 @@ export function validatePortalApplication(body: Record<string, unknown>): Portal
     if (!Number.isSafeInteger(booths) || booths < 1 || booths > MAX_BOOTHS_PER_APPLICATION) errors.push(`Choose between 1 and ${MAX_BOOTHS_PER_APPLICATION} booths.`);
   }
   if (type === "Non-Profit Organization" && !message) errors.push("Tell us about your organization's mission.");
+  if (body.agreementVersion !== VENDOR_AGREEMENT_VERSION) errors.push("The Vendor Agreement has changed. Refresh the application and review the current agreement before signing.");
   if (body.agreementAccepted !== true) errors.push("You must accept the Vendor Agreement to apply.");
   if (signatureName.length < 2) errors.push("Type your full name to sign the Vendor Agreement.");
   if (errors.length || !type) return { ok: false, errors };

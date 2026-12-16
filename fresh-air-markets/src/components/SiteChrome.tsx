@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { NORTH_PORT_HOURS } from "@/lib/north-port-hours";
 
 export const MARKET = {
   name: "Fresh Air Markets & Events",
@@ -7,7 +8,7 @@ export const MARKET = {
   phone: "(941) 740-8866",
   phoneHref: "9417408866",
   location: "US 41 & Sumter, North Port",
-  hours: "9:00 AM – 1:00 PM",
+  hours: NORTH_PORT_HOURS,
 };
 
 const NAV = [

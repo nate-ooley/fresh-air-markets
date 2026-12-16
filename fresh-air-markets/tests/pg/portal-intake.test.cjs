@@ -15,7 +15,7 @@ const config = { marketId: 'fame-qa-market', locationId: 'aooAnUXF0COePorBo7wL',
 const body = (patch = {}) => ({
   registrationType: 'Vendor', firstName: 'Rosa', lastName: 'Alvarez', email: 'Rosa@SunriseFarms.example', phone: '555-0100',
   businessName: 'Sunrise Farms', vendorCategory: 'Produce', otherCategory: '', fullSeason: false, dates: ['2026-10-10', '2026-10-03'],
-  booths: 2, message: 'Organic produce.', agreementAccepted: true, signatureName: 'Rosa Alvarez', ...patch,
+  booths: 2, message: 'Organic produce.', agreementAccepted: true, agreementVersion: VENDOR_AGREEMENT_VERSION, signatureName: 'Rosa Alvarez', ...patch,
 });
 
 before(async () => {
