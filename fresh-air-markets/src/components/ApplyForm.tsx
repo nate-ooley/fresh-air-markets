@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import DocumentUploads from "@/components/DocumentUploads";
+import { VENDOR_AGREEMENT_VERSION } from "@/lib/vendor-agreement-version";
 
 const FIELD = "mt-1 w-full rounded-xl border border-navy/15 bg-white px-4 py-3 text-ink outline-none transition focus:border-sky focus:ring-2 focus:ring-sky/25";
 const LABEL = "block text-xs font-semibold uppercase tracking-wide text-navy/60";
@@ -69,6 +70,7 @@ export default function ApplyForm({ dates, categories, fullSeasonLabel, maxBooth
       businessName: form.get("businessName"), vendorCategory: vendor ? category : "", otherCategory: form.get("otherCategory") ?? "",
       fullSeason: vendor && fullSeason, dates: vendor && !fullSeason ? [...selected].filter(date => dates.includes(date)) : [], booths: vendor ? booths : 1,
       message: form.get("message"), agreementAccepted: form.get("agreementAccepted") === "on", signatureName: form.get("signatureName"),
+      agreementVersion: VENDOR_AGREEMENT_VERSION,
       website: form.get("website"),
       ...(prefillToken.current ? { prefillToken: prefillToken.current } : {}),
     };

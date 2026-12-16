@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { NORTH_PORT_CLOSE } from "@/lib/north-port-hours";
 import Image from "next/image";
 import Link from "next/link";
 import { InfoPills, MARKET, SiteFooter, SiteHeader } from "@/components/SiteChrome";
@@ -25,7 +26,7 @@ const REQUIREMENTS = [
     `Market runs every Saturday, ${MARKET.hours}`,
     "Vendor setup begins at 6:30 AM",
     "All booths must be fully set up by 8:00 AM",
-    "Breakdown begins at 1:00 PM, no early departures",
+    `Breakdown begins at ${NORTH_PORT_CLOSE}, no early departures`,
   ] },
   { title: "Fees & Payment", items: [
     "$40 per booth per week — standard rate",
